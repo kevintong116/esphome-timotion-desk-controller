@@ -249,7 +249,8 @@ void TimotionDeskControllerComponent::publish_cover_state_(uint8_t *value, uint1
 		  } else if (speed_raw == 85 || speed_raw == 21) {
 			// Moving up
 			this->current_operation = cover::COVER_OPERATION_OPENING;
-		  } else if (speed_raw == 69 || speed_raw == 5){
+      } else {
+   	  //} else if (speed_raw == 69 || speed_raw == 5){
 			// Idle or unknown
 			this->current_operation = cover::COVER_OPERATION_IDLE;
 			this->stop_move_();
@@ -260,6 +261,7 @@ void TimotionDeskControllerComponent::publish_cover_state_(uint8_t *value, uint1
 	  }
 	  
 	  if (x[1] == 2) {
+      this->current_operation = cover::COVER_OPERATION_IDLE;
 		  DESK_MIN_HEIGHT = (((uint16_t)x[6] << 8) | x[7]) / 10.0f;
 		  DESK_MAX_HEIGHT = (((uint16_t)x[8] << 8) | x[9]) / 10.0f;
 		  float M1 = (((uint16_t)x[10] << 8) | x[11]) / 10.0f;
