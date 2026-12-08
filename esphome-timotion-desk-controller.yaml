@@ -7,6 +7,7 @@ substitutions:
 
 esphome:
   name: '${device_name}'
+  friendly_name: '${friendly_name}'
 
 esp32:
   board: esp32dev
@@ -20,170 +21,106 @@ logger:
 api:
 
 ota:
+  - platform: esphome
 
 wifi:
   ssid: $ssid
   password: $ssid_pw
-  on_connect:
-    - delay: 10s
-    - ble_client.connect:
-  on_disconnect:
-    - ble_client.disconnect:
   # Enable fallback hotspot (captive portal) in case wifi connection fails
   ap:
     ssid: AP_${device_name}
     password: $ap_pw
 
-# captive_portal: 
+# captive_portal:
 
 # BEGIN TIMOTION INTEGRATION
 external_components:
   # - source:
   #     type: local
-  #     path: components/esphome-timotion-desk-controller/components
+  #     path: components
   - source: github://kevintong116/esphome-timotion-desk-controller@main
-
-globals:
-  # To store the Desk Connection Status
-  - id: desk_client_connected
-    type: bool
-    initial_value: 'false'
 
 esp32_ble_tracker:
 
 ble_client:
-  - mac_address: '00:00:00:00:00:00' # Replace with the desk bluetooth mac address
+  - mac_address: '00:00:00:00:00:00'  # Replace with the desk Bluetooth MAC address
     id: timotion_desk
-    on_connect:
-      then:
-        - lambda: |-
-            id(desk_client_connected) = true;
-            id(desk_height).update();
-            id(desk_state).update();
-    on_disconnect:
-      then:
-        - lambda: |-
-            id(desk_client_connected) = false;
 
 timotion_desk_controller:
+  id: desk_controller
   ble_client_id: timotion_desk
+  # Optional fallback bounds (cm) used before the desk reports its own settings/limits:
+  # min_height: 66.0
+  # max_height: 130.0
+  # tolerance: 0.3
 
 cover:
   - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
     name: 'Standing Desk'
-    id: standing_desk
 
 sensor:
-  # Desk Height Sensor
-  - platform: ble_client
-    type: characteristic
-    ble_client_id: timotion_desk
-    id: desk_height
-    name: 'Desk Height'
-    service_uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
-    characteristic_uuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
-    icon: 'mdi:arrow-up-down'
-    unit_of_measurement: 'cm'
-    accuracy_decimals: 1
-    update_interval: never
-    notify: true
-    filters:
-      - delta: 0.1
-    lambda: |-
-      static float last_value = NAN;
-      if (x[0] == 157 && x[1] == 1) {
-        uint16_t raw_height =  (((uint16_t)x[6] << 8) | x[7]);
-        float height_cm = raw_height / 10.0f;
-        last_value = height_cm;
-        return (float) height_cm;
-      }
-      return last_value;
-
-  # Desk Speed Sensor
-  - platform: ble_client
-    type: characteristic
-    ble_client_id: timotion_desk
-    id: desk_state
-    name: 'Desk State'
-    service_uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
-    characteristic_uuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
-    icon: 'mdi:arrow-split-horizontal'
-    accuracy_decimals: 0
-    update_interval: never
-    notify: true
-    filters:
-      - delta: 0.1
-    lambda: |-
-      uint16_t raw_speed = x[4];
-      if (raw_speed == 101 || raw_speed == 37) return -1;
-      else if (raw_speed == 85 || raw_speed == 21) return 1;
-      else if (raw_speed == 69 || raw_speed == 5) return 0;
-      return 0;
-
-  # Desk Max Height Sensor
-  - platform: ble_client
-    type: characteristic
-    ble_client_id: timotion_desk
-    id: desk_height_max
-    name: 'Desk Height Maximum'
-    service_uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
-    characteristic_uuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
-    icon: 'mdi:format-vertical-align-top'
-    unit_of_measurement: 'cm'
-    accuracy_decimals: 1
-    update_interval: never
-    notify: true
-    filters:
-      - delta: 0.1
-    lambda: |-
-      static float last_value = NAN;
-      if (x.size() == 19 && x[0] == 157 && x[1] == 2) {
-        uint16_t raw_height_max =  (((uint16_t)x[8] << 8) | x[9]);
-        float height_max_cm = raw_height_max / 10.0f;
-        last_value = height_max_cm;
-        return (float) height_max_cm;
-      }
-      return last_value;
-
-  # Desk Min Height Sensor
-  - platform: ble_client
-    type: characteristic
-    ble_client_id: timotion_desk
-    id: desk_height_min
-    name: 'Desk Height Minimum'
-    service_uuid: '6e400001-b5a3-f393-e0a9-e50e24dcca9e'
-    characteristic_uuid: '6e400003-b5a3-f393-e0a9-e50e24dcca9e'
-    icon: 'mdi:format-vertical-align-bottom'
-    unit_of_measurement: 'cm'
-    accuracy_decimals: 1
-    update_interval: never
-    notify: true
-    filters:
-      - delta: 0.1
-    lambda: |-
-      static float last_value = NAN;
-      if (x.size() == 19 && x[0] == 157 && x[1] == 2) {
-        uint16_t raw_height_min =  (((uint16_t)x[6] << 8) | x[7]);
-        float height_min_cm = raw_height_min / 10.0f;
-        last_value = height_min_cm;
-        return (float) height_min_cm;
-      }
-      return last_value;
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    height:
+      name: 'Desk Height'
+      id: desk_height
+    min_height:
+      name: 'Desk Height Minimum'
+      id: desk_height_min
+    max_height:
+      name: 'Desk Height Maximum'
+      id: desk_height_max
+    battery:
+      name: 'Desk Battery'
+    sensitivity:
+      name: 'Desk Collision Sensitivity'
+    memory_1:
+      name: 'Desk Memory 1'
+    memory_2:
+      name: 'Desk Memory 2'
+    memory_3:
+      name: 'Desk Memory 3'
+    memory_4:
+      name: 'Desk Memory 4'
 
 binary_sensor:
-  # Desk Bluetooth Connection Status
-  - platform: template
-    name: 'Desk Connection'
-    icon: 'mdi:bluetooth'
-    id: desk_connection
-    lambda: 'return id(desk_client_connected);'
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    connected:
+      name: 'Desk Connection'
+      id: desk_connection
+    moving:
+      name: 'Desk Moving'
+      id: desk_moving
+    handset_pressing:
+      name: 'Desk Handset Pressing'
+    reached_upper_limit:
+      name: 'Desk Upper Limit Reached'
+    reached_lower_limit:
+      name: 'Desk Lower Limit Reached'
+    error:
+      name: 'Desk Error'
 
-  # Desk Moving Status
+# Optional: preset memory buttons calling component helpers directly
+button:
   - platform: template
-    name: 'Desk Moving'
-    id: desk_moving
-    icon: 'mdi:engine'
-    lambda: 'return abs(id(desk_state).state) == 1;'
-    # lambda: |-
-    #   if (id(desk_state).state >= -1 && id(desk_state).state <= 1) return abs(id(desk_state).state) == 1;
-    #   return invalid;
+    name: 'Desk Memory 1'
+    icon: 'mdi:numeric-1-box'
+    on_press:
+      - lambda: 'id(desk_controller).move_to_memory(1);'
+  - platform: template
+    name: 'Desk Memory 2'
+    icon: 'mdi:numeric-2-box'
+    on_press:
+      - lambda: 'id(desk_controller).move_to_memory(2);'
+  - platform: template
+    name: 'Desk Memory 3'
+    icon: 'mdi:numeric-3-box'
+    on_press:
+      - lambda: 'id(desk_controller).move_to_memory(3);'
+  - platform: template
+    name: 'Desk Memory 4'
+    icon: 'mdi:numeric-4-box'
+    on_press:
+      - lambda: 'id(desk_controller).move_to_memory(4);'

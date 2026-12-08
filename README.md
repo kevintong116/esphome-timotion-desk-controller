@@ -1,76 +1,111 @@
-Fork of [esphome-idasen-desk-controller](https://github.com/j5lien/esphome-idasen-desk-controller) for  [TiMOTION TWD1 Series](https://www.timotion.com/en/products/accessories/twd1-series) controller bluetooth module.  
-Alternative for [Stand Up Pls.](https://play.google.com/store/apps/details?id=com.timotion.standuppls) android app.  
- 
+Fork of [esphome-idasen-desk-controller](https://github.com/j5lien/esphome-idasen-desk-controller) for the [TiMOTION TWD1 Series](https://www.timotion.com/en/products/accessories/twd1-series) Bluetooth desk controller module (Protocol 2, v2.0 & v2.1).  
+Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com/store/apps/details?id=com.timotion.standuppls) mobile apps.
+
 <img src="./twd1.jpg" height="200" />
 
 <img src="./TDH6PR.jpg" height="200" />
 
-## BT communication protocol - reverse engineering
+## Features
 
-```bash
-# example module notifications (value part)
+- Full **TiMOTION Protocol 2 (v2.0 and v2.1)** support with automatic protocol version detection and 7-bit checksum verification on all RX/TX frames.
+- **State-safe BLE commands**: dynamically mirrors the desk's current limit flags, auto-movement setting, and T-Touch collision sensitivity instead of overwriting them with hardcoded bytes.
+- **Reliable movement & stop state machine**:
+  - `100 ms` command keep-alive loop matching the official app.
+  - Proper 3× stop sequence and Protocol 2.1 auto-movement interrupt (`bit 7`) handling.
+  - Automatic yield when the physical handset is pressed (`isHandsetPressing`) and immediate stop on collision / overheat / imbalance faults.
+  - Automatic detection of physical height bounds (`DEV_SETTINGS`) and configured upper/lower limits (`DEV_STATUS2`).
+- **Native ESPHome entities** (no manual BLE byte-parsing lambdas required):
+  - `cover`: Open, Close, Stop, and Set Position (`0–100%`).
+  - `sensor`: `height`, `min_height`, `max_height`, `battery`, `sensitivity`, `memory_1`–`memory_4`.
+  - `binary_sensor`: `connected`, `moving`, `handset_pressing`, `reached_upper_limit`, `reached_lower_limit`, `error`.
+  - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..15)`, `set_auto_movement(bool)`, `do_reset()`.
 
-When moving
-(0x) 9D-01-70-00-55-64-02-FD-00-00-00-00-00-28
-(0x) 9D-01-70-00-55-64-03-02-00-00-00-00-00-2E
-(0x) 9D-01-70-00-65-64-03-02-00-00-00-00-00-3E
-(0x) 9D-01-70-00-65-64-02-FE-00-00-00-00-00-39
-(0x) 9D-01-70-00-05-64-03-64-00-00-00-00-00-39
-                       /\ /\ desk height (mm) in hex (e.g. 02FD = 765mm)
-                 /\ status: 65/25 moving down, 55/15 moving up, 05 idling and reporting current height
-        /\ move status: 01 moving
+## BLE Protocol 2 Specification
 
-When idling (no precise desk height information)
-(0x) 9D-02-70-20-05-64-02-98-04-1D-02-98-04-21-02-C4-03-AB-67
-(0x) 9D-02-70-40-05-64-02-98-04-1D-02-98-04-21-02-C4-03-AB-07
-(0x) 9D-02-70-00-05-64-02-98-04-1D-02-98-04-21-02-C4-03-AB-47
-                                                     /\ /\  saved height 4 (mm) in hex
-                                               /\ /\  saved height 3 (mm) in hex
-                                         /\ /\  saved height 2 (mm) in hex
-                                   /\ /\  saved height 1 (mm) in hex
-                             /\ /\ max height (mm) in hex
-                       /\ /\ min height (mm) in hex
-              /\ height limit: 20 at max height, 40 at min height, 00 in the middle
-        /\ move status: 02 idling and reporting stored settings
+The TWD1 module exposes the Nordic UART Service (NUS):
 
-# example commands send by mobile app (value part)
-(0x) DD-00-70-00-00-00-05-75
-(0x) DD-00-71-00-00-00-05-76
-(0x) DD-00-72-00-00-00-05-77
-(0x) DD-00-74-00-00-00-05-79
-(0x) DD-00-78-00-00-00-05-7d
-                          /\ checksum with 0x7F mask
-           /\ move direction: 70 stop, 71 up, 72 down, 74 move to max height, 78 move to min height
+- **Service UUID**: `6e400001-b5a3-f393-e0a9-e50e24dcca9e`
+- **RX Characteristic (App → Desk, write)**: `6e400002-b5a3-f393-e0a9-e50e24dcca9e`
+- **TX Characteristic (Desk → App, notify/read)**: `6e400003-b5a3-f393-e0a9-e50e24dcca9e`
 
-(0x) DD-00-70-04-03-ed-05-69
-(0x) DD-00-70-04-04-06-05-03
-                          /\ checksum with 0x7F mask
-                 /\ /\ target height in hex
-           /\ /\ 70-04 command to target height
+All Protocol 2 frames end with a **7-bit checksum**: `sum(byte[2 .. len-2]) & 0x7F`.  
+Two-byte heights (in mm) are encoded as 7-bit packed (`(hi << 7) | lo`) on **v2.0** desks and 16-bit big-endian (`(hi << 8) | lo`) on **v2.1** desks.
+
+### RX Frames (Desk → App, header `0x9D`)
+
+```text
+DEV_SETTINGS (type 0x00, 11 bytes):
+  [0]     0x9D  header
+  [1]     0x00  packet type
+  [2]     support flags (bits 0-3: default sensitivity, bit 4: limits, bit 5: T-Touch)
+  [3]     bits 0-3: motor count; bits 4-7: 0 => Protocol v2.0, non-zero => Protocol v2.1
+  [4..5]  product ID (/ 10)
+  [6..7]  physical min table height (mm)
+  [8..9]  physical max table height (mm)
+  [10]    checksum
+
+DEV_STATUS1 (type 0x01, 14 bytes):
+  [0]     0x9D  header
+  [1]     0x01  packet type
+  [2]     SyncDeviceInfo byte 1 (bits 0-3: active move cmd, bit 4: upper limit set, bit 5: lower limit set, bit 6: auto-move enabled, bit 7: auto-move stop)
+  [3]     SyncDeviceInfo byte 2 (bits 0-3: M1-M4, bit 4: mem mode, bit 5: reached upper limit, bit 6: reached lower limit)
+  [4]     SyncDeviceInfo byte 3 (bits 0-3: sensitivity, bit 4: motor moving up, bit 5: motor moving down, bit 6: physical handset pressing)
+  [5]     battery level (0-100%)
+  [6..7]  current desk height (mm)
+  [8]     error flags (bit 0: reset needed, bit 1: overheat, bit 2: imbalance, bit 3: collision, bit 4: T-Touch)
+  [9..12] reserved
+  [13]    checksum
+
+DEV_STATUS2 (type 0x02, 19 bytes):
+  [0]     0x9D  header
+  [1]     0x02  packet type
+  [2..5]  SyncDeviceInfo + battery level (same as DEV_STATUS1)
+  [6..7]  configured lower limit (mm)
+  [8..9]  configured upper limit (mm)
+  [10..17] M1, M2, M3, M4 heights (mm, 2 bytes each)
+  [18]    checksum
 ```
-Reading status is quite simple, just decode height and status hex value from notification.  
-  
-## Dependencies
-* This component requires an [ESP32 device](https://esphome.io/devices/esp32.html)
-* [ESPHome 2021.10.0 or higher](https://github.com/esphome/esphome/releases)
-* Bluetooth module [TiMOTION TWD1](https://www.timotion.com/en/products/accessories/twd1-series)
-* Control Box: [TC15S](https://www.timotion.com/en/products/control-boxes/tc15s-series)
-* Controller: [TDH6PR](https://www.timotion.com/en/products/controls/tdh6pr-series)
-## Installation
-! If necessary, just follow original instruction of [esphome-idasen-desk-controller](https://github.com/j5lien/esphome-idasen-desk-controller)
 
-You can install this component with [ESPHome external components feature](https://esphome.io/components/external_components.html) like this:
+### TX Frames (App → Desk, 8 bytes)
+
+- **Handshake start**: `DD 01 00 00 00 00 00 00`
+- **Control / Request frame**:
+  ```text
+  [0]     0xDD  header
+  [1]     0x00
+  [2]     config flags mirrored from RX byte[2] (bits 4-6) | action bits:
+            0x00 = stop/idle, 0x01 = up, 0x02 = down, 0x03 = reset,
+            0x04 = move to upper limit, 0x08 = move to lower limit,
+            0x80 = auto-movement stop (v2.1)
+  [3]     memory slot mask (0x01=M1, 0x02=M2, 0x04=M3, 0x08=M4)
+  [4..5]  target height (mm)
+  [6]     sensitivity (bits 0-3) | request flags (0x10=STATUS1, 0x20=STATUS2, 0x40=SETTINGS)
+  [7]     checksum = sum(byte[2..6]) & 0x7F
+  ```
+
+## Dependencies
+
+- An [ESP32 device](https://esphome.io/devices/esp32.html)
+- [ESPHome](https://esphome.io/) (ESP-IDF framework recommended)
+- Bluetooth module: [TiMOTION TWD1](https://www.timotion.com/en/products/accessories/twd1-series)
+- Control Box: [TC15S](https://www.timotion.com/en/products/control-boxes/tc15s-series) (or other Protocol 2 control boxes)
+- Handset: [TDH6PR](https://www.timotion.com/en/products/controls/tdh6pr-series)
+
+## Installation & Configuration
+
+Add this repository as an ESPHome external component:
+
 ```yaml
 external_components:
   - source: github://kevintong116/esphome-timotion-desk-controller@main
-  # or clone, and serve from locally
-  - source:
-      type: local
-      path: components/esphome-timotion-desk-controller/components
+  # Or use a local checkout:
+  # - source:
+  #     type: local
+  #     path: components
 ```
 
-## Configuration
-ESPHome `yaml` example: [esphome-timotion-desk-controller.yaml](./esphome-timotion-desk-controller.yaml).
+See [esphome-timotion-desk-controller.yaml](./esphome-timotion-desk-controller.yaml) for a complete example including the cover, native sensors, binary sensors, and memory preset buttons.
 
 ## TiMOTION Trademark Notice
-The TiMOTION name and logo are trademarks of TiMOTION Technology Co. Ltd. All Rights Reserved. Is not part of the licensing for this project.
+
+The TiMOTION name and logo are trademarks of TiMOTION Technology Co. Ltd. All Rights Reserved. Not part of the licensing for this project.

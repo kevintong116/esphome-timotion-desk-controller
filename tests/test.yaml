@@ -1,0 +1,70 @@
+esphome:
+  name: timotion-desk-test
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+
+external_components:
+  - source:
+      type: local
+      path: ../components
+
+esp32_ble_tracker:
+
+ble_client:
+  - mac_address: '00:11:22:33:44:55'
+    id: timotion_desk
+
+timotion_desk_controller:
+  id: desk_controller
+  ble_client_id: timotion_desk
+  min_height: 66.0
+  max_height: 130.0
+  tolerance: 0.3
+
+cover:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    name: 'Standing Desk'
+
+sensor:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    height:
+      name: 'Desk Height'
+    min_height:
+      name: 'Desk Min Height'
+    max_height:
+      name: 'Desk Max Height'
+    battery:
+      name: 'Desk Battery'
+    sensitivity:
+      name: 'Desk Sensitivity'
+    memory_1:
+      name: 'Desk Memory 1'
+    memory_2:
+      name: 'Desk Memory 2'
+    memory_3:
+      name: 'Desk Memory 3'
+    memory_4:
+      name: 'Desk Memory 4'
+
+binary_sensor:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    connected:
+      name: 'Desk Connected'
+    moving:
+      name: 'Desk Moving'
+    handset_pressing:
+      name: 'Desk Handset Pressing'
+    reached_upper_limit:
+      name: 'Desk Upper Limit'
+    reached_lower_limit:
+      name: 'Desk Lower Limit'
+    error:
+      name: 'Desk Error'
