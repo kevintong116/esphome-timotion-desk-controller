@@ -3,6 +3,7 @@
 #ifdef USE_ESP32
 
 #include <algorithm>
+#include <cinttypes>
 #include <cmath>
 #include <cstdlib>
 
@@ -980,7 +981,7 @@ void TimotionDeskControllerComponent::on_move_tick_() {
 
   // Guard against stalled / unresponsive motor
   if (!this->motor_started_moving_ && (now - this->move_start_ms_) > MOVE_START_TIMEOUT_MS) {
-    ESP_LOGW(TAG, "Desk did not start moving within %u ms; stopping", MOVE_START_TIMEOUT_MS);
+    ESP_LOGW(TAG, "Desk did not start moving within %" PRIu32 " ms; stopping", MOVE_START_TIMEOUT_MS);
     this->stop_move_(false);
     return;
   }
@@ -992,7 +993,7 @@ void TimotionDeskControllerComponent::on_move_tick_() {
   }
 
   if ((now - this->move_start_ms_) > MOVE_MAX_DURATION_MS) {
-    ESP_LOGW(TAG, "Move exceeded max duration (%u ms); stopping", MOVE_MAX_DURATION_MS);
+    ESP_LOGW(TAG, "Move exceeded max duration (%" PRIu32 " ms); stopping", MOVE_MAX_DURATION_MS);
     this->stop_move_(true);
     return;
   }
