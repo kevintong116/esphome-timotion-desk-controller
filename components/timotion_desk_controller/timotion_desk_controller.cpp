@@ -15,6 +15,33 @@ namespace timotion_desk_controller {
 
 static const char *const TAG = "timotion_desk_controller";
 
+[[maybe_unused]] static const char *format_hex_buf(char *buf, size_t buf_size, const uint8_t *data, size_t len) {
+  if (buf == nullptr || buf_size == 0) {
+    return "";
+  }
+  if (data == nullptr || len == 0) {
+    buf[0] = '\0';
+    return buf;
+  }
+  static constexpr char HEX[] = "0123456789ABCDEF";
+  size_t pos = 0;
+  for (size_t i = 0; i < len; i++) {
+    if (i > 0) {
+      if (pos + 1 >= buf_size) {
+        break;
+      }
+      buf[pos++] = ':';
+    }
+    if (pos + 2 >= buf_size) {
+      break;
+    }
+    buf[pos++] = HEX[(data[i] >> 4) & 0x0F];
+    buf[pos++] = HEX[data[i] & 0x0F];
+  }
+  buf[pos] = '\0';
+  return buf;
+}
+
 // Protocol 2 framing constants (from TiMOTION Smart Move Protocol 2 specification)
 static constexpr uint8_t P2_TX_HEADER = 0xDD;
 static constexpr uint8_t P2_RX_HEADER = 0x9D;
@@ -149,7 +176,7 @@ void TimotionDeskControllerComponent::dump_config() {
 }
 
 bool TimotionDeskControllerComponent::is_ble_ready_() const {
-  return this->node_state == espbt::ClientState::ESTABLISHED && this->control_handle_ != 0;
+  return this->parent_ != nullptr && this->node_state == espbt::ClientState::ESTABLISHED && this->control_handle_ != 0;
 }
 
 void TimotionDeskControllerComponent::cancel_all_timers_() {
@@ -158,6 +185,32 @@ void TimotionDeskControllerComponent::cancel_all_timers_() {
   this->cancel_interval("stop_desk");
   this->cancel_interval("config_cmd");
   this->cancel_timeout("desk_init");
+}
+
+void TimotionDeskControllerComponent::handle_disconnect_(int reason) {
+  (void) reason;
+  const bool was_active = this->output_handle_ != 0 || this->control_handle_ != 0 || !this->notify_disable_ ||
+                          this->move_mode_ != MoveMode::IDLE;
+  if (was_active) {
+    [[maybe_unused]] const char *addr = this->parent() != nullptr ? this->parent()->address_str() : "unknown";
+    ESP_LOGW(TAG, "[%s] Disconnected (reason=%d)", addr, reason);
+  }
+  this->cancel_all_timers_();
+  this->output_handle_ = 0;
+  this->control_handle_ = 0;
+  this->notify_disable_ = true;
+  this->rx_received_settings_ = false;
+  this->rx_received_status1_ = false;
+  this->rx_received_status2_ = false;
+  this->move_mode_ = MoveMode::IDLE;
+  this->motor_moving_up_ = false;
+  this->motor_moving_down_ = false;
+  this->handset_pressing_ = false;
+  this->current_operation = cover::COVER_OPERATION_IDLE;
+  this->status_set_warning();
+  this->publish_connected_(false);
+  this->publish_cover_if_changed_();
+  this->publish_sensors_();
 }
 
 void TimotionDeskControllerComponent::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -172,34 +225,24 @@ void TimotionDeskControllerComponent::gattc_event_handler(esp_gattc_cb_event_t e
     }
 
     case ESP_GATTC_OPEN_EVT: {
+      [[maybe_unused]] const char *addr = this->parent() != nullptr ? this->parent()->address_str() : "unknown";
       if (param->open.status == ESP_GATT_OK) {
-        ESP_LOGI(TAG, "[%s] Connected successfully!", this->get_name().c_str());
+        ESP_LOGI(TAG, "[%s] Connected successfully!", addr);
         this->status_clear_warning();
       } else {
-        ESP_LOGW(TAG, "[%s] Connection failed, status=%d", this->get_name().c_str(), param->open.status);
+        ESP_LOGW(TAG, "[%s] Connection failed, status=%d", addr, param->open.status);
         this->status_set_warning();
       }
       break;
     }
 
     case ESP_GATTC_DISCONNECT_EVT: {
-      ESP_LOGW(TAG, "[%s] Disconnected (reason=%d)", this->get_name().c_str(), param->disconnect.reason);
-      this->cancel_all_timers_();
-      this->output_handle_ = 0;
-      this->control_handle_ = 0;
-      this->notify_disable_ = true;
-      this->rx_received_settings_ = false;
-      this->rx_received_status1_ = false;
-      this->rx_received_status2_ = false;
-      this->move_mode_ = MoveMode::IDLE;
-      this->motor_moving_up_ = false;
-      this->motor_moving_down_ = false;
-      this->handset_pressing_ = false;
-      this->current_operation = cover::COVER_OPERATION_IDLE;
-      this->status_set_warning();
-      this->publish_connected_(false);
-      this->publish_cover_if_changed_();
-      this->publish_sensors_();
+      this->handle_disconnect_(param->disconnect.reason);
+      break;
+    }
+
+    case ESP_GATTC_CLOSE_EVT: {
+      this->handle_disconnect_(param->close.reason);
       break;
     }
 
@@ -279,8 +322,10 @@ void TimotionDeskControllerComponent::gattc_event_handler(esp_gattc_cb_event_t e
       if (param->notify.conn_id != this->parent()->get_conn_id() || param->notify.handle != this->output_handle_) {
         break;
       }
-      ESP_LOGV(TAG, "[%s] NOTIFY handle=0x%x len=%u value=%s", this->get_name().c_str(), param->notify.handle,
-               param->notify.value_len, format_hex_pretty(param->notify.value, param->notify.value_len).c_str());
+      [[maybe_unused]] char hex_buf[64];
+      ESP_LOGV(TAG, "[%s] NOTIFY handle=0x%x len=%u value=%s", this->parent()->address_str(), param->notify.handle,
+               param->notify.value_len,
+               format_hex_buf(hex_buf, sizeof(hex_buf), param->notify.value, param->notify.value_len));
       this->handle_rx_packet_(param->notify.value, param->notify.value_len);
       break;
     }
@@ -350,7 +395,8 @@ void TimotionDeskControllerComponent::write_value_(uint16_t handle, const uint8_
     return;
   }
 
-  ESP_LOGV(TAG, "BLE write handle=%u len=%u data=%s", handle, len, format_hex_pretty(data, len).c_str());
+  [[maybe_unused]] char hex_buf[64];
+  ESP_LOGV(TAG, "BLE write handle=%u len=%u data=%s", handle, len, format_hex_buf(hex_buf, sizeof(hex_buf), data, len));
 
   esp_err_t status =
       ::esp_ble_gattc_write_char(this->parent()->get_gattc_if(), this->parent()->get_conn_id(), handle, len,
@@ -358,7 +404,7 @@ void TimotionDeskControllerComponent::write_value_(uint16_t handle, const uint8_
 
   if (status != ESP_OK) {
     this->status_set_warning();
-    ESP_LOGW(TAG, "[%s] Error sending BLE write request, status=%d", this->get_name().c_str(), status);
+    ESP_LOGW(TAG, "[%s] Error sending BLE write request, status=%d", this->parent()->address_str(), status);
   }
 }
 
@@ -370,7 +416,7 @@ void TimotionDeskControllerComponent::read_value_(uint16_t handle) {
                                              ESP_GATT_AUTH_REQ_NONE);
   if (status_read != ESP_OK) {
     this->status_set_warning();
-    ESP_LOGW(TAG, "[%s] Error sending BLE read request, status=%d", this->get_name().c_str(), status_read);
+    ESP_LOGW(TAG, "[%s] Error sending BLE read request, status=%d", this->parent()->address_str(), status_read);
   }
 }
 

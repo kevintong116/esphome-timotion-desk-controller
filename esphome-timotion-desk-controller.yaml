@@ -58,7 +58,6 @@ cover:
   - platform: timotion_desk_controller
     timotion_desk_controller_id: desk_controller
     name: 'Standing Desk'
-    id: standing_desk
 
 sensor:
   - platform: timotion_desk_controller

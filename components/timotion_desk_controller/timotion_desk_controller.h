@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <string>
 
+#include "esphome/core/defines.h"
+
 #include "esphome/components/ble_client/ble_client.h"
 #include "esphome/components/cover/cover.h"
 #include "esphome/components/esp32_ble_tracker/esp32_ble_tracker.h"
@@ -243,6 +245,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void read_value_(uint16_t handle);
   void start_handshake_();
   void cancel_all_timers_();
+  void handle_disconnect_(int reason);
 
   void handle_rx_packet_(const uint8_t *value, uint16_t value_len);
   void parse_device_settings_(const uint8_t *data);
