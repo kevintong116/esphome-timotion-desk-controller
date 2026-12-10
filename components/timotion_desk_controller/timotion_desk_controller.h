@@ -156,6 +156,8 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   uint16_t lower_limit_mm_{0};
   uint16_t upper_limit_mm_{0};
   uint16_t memory_mm_[4]{0, 0, 0, 0};
+  uint16_t observed_min_mm_{0};
+  uint16_t observed_max_mm_{0};
 
   // Live telemetry from SyncDeviceInfo & DeviceStatus1
   uint16_t current_height_mm_{0};
@@ -259,6 +261,9 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void send_idle_stop_frame_();
   void send_config_command_(uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6);
 
+  uint16_t get_base_min_height_mm_() const;
+  uint16_t get_base_max_height_mm_() const;
+  void update_observed_bounds_();
   float height_mm_to_position_(uint16_t height_mm) const;
   uint16_t position_to_height_mm_(float position) const;
 
