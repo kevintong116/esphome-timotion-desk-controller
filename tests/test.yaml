@@ -68,3 +68,9 @@ binary_sensor:
       name: 'Desk Lower Limit'
     error:
       name: 'Desk Error'
+
+number:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    sensitivity:
+      name: 'Desk Collision Sensitivity'

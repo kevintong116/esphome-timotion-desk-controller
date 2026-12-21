@@ -19,6 +19,10 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
 
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
+
 #ifdef USE_ESP32
 // https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/bluetooth/esp_gattc.html
 #include <esp_gattc_api.h>
@@ -118,6 +122,10 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   }
   void set_error_binary_sensor(binary_sensor::BinarySensor *sens) { this->error_binary_sensor_ = sens; }
   void set_connected_binary_sensor(binary_sensor::BinarySensor *sens) { this->connected_binary_sensor_ = sens; }
+#endif
+
+#ifdef USE_NUMBER
+  void set_sensitivity_number(number::Number *num) { this->sensitivity_number_ = num; }
 #endif
 
   // Protocol 1 & 2 helpers (public/static for testing)
@@ -256,6 +264,12 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   bool last_published_connected_{false};
 #endif
 
+#ifdef USE_NUMBER
+  number::Number *sensitivity_number_{nullptr};
+  bool sensitivity_number_published_{false};
+  uint8_t last_published_sensitivity_number_{0};
+#endif
+
   // Internal BLE & protocol helpers
   bool is_ble_ready_() const;
   void write_value_(uint16_t handle, const uint8_t *data, uint16_t len);
@@ -293,6 +307,17 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void publish_sensors_();
   void publish_connected_(bool connected);
 };
+
+#ifdef USE_NUMBER
+class TimotionSensitivityNumber : public number::Number {
+ public:
+  void set_parent(TimotionDeskControllerComponent *parent) { this->parent_ = parent; }
+
+ protected:
+  void control(float value) override;
+  TimotionDeskControllerComponent *parent_{nullptr};
+};
+#endif
 
 }  // namespace timotion_desk_controller
 }  // namespace esphome

@@ -73,8 +73,6 @@ sensor:
       id: desk_height_max
     battery:
       name: 'Desk Battery'
-    sensitivity:
-      name: 'Desk Collision Sensitivity'
     memory_1:
       name: 'Desk Memory 1'
     memory_2:
@@ -101,6 +99,12 @@ binary_sensor:
       name: 'Desk Lower Limit Reached'
     error:
       name: 'Desk Error'
+
+number:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    sensitivity:
+      name: 'Desk Collision Sensitivity'
 
 # Optional: preset memory buttons calling component helpers directly
 button:

@@ -225,6 +225,9 @@ void TimotionDeskControllerComponent::dump_config() {
   LOG_BINARY_SENSOR("  ", "Error", this->error_binary_sensor_);
   LOG_BINARY_SENSOR("  ", "Connected", this->connected_binary_sensor_);
 #endif
+#ifdef USE_NUMBER
+  LOG_NUMBER("  ", "Collision Sensitivity", this->sensitivity_number_);
+#endif
 }
 
 bool TimotionDeskControllerComponent::is_ble_ready_() const {
@@ -1132,11 +1135,35 @@ void TimotionDeskControllerComponent::stop() { this->stop_move_(true); }
 void TimotionDeskControllerComponent::set_sensitivity(uint8_t sensitivity) {
   if (this->protocol_version_ == 10) {
     ESP_LOGW(TAG, "set_sensitivity is not supported on Protocol 1 desks");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
+    return;
+  }
+  if (!this->is_ble_ready_() || !this->has_sync_info_ || !(this->rx_received_status1_ || this->rx_received_status2_)) {
+    ESP_LOGW(TAG, "Cannot set sensitivity: desk not connected or not synced");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
+    return;
+  }
+  if (this->move_mode_ != MoveMode::IDLE) {
+    ESP_LOGW(TAG, "Cannot set sensitivity while desk is moving");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
     return;
   }
   sensitivity = std::min<uint8_t>(sensitivity, 9);
   this->sensitivity_ = sensitivity;
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0, sensitivity);
+  this->publish_sensors_();
 }
 
 void TimotionDeskControllerComponent::set_auto_movement(bool enable) {
@@ -1509,7 +1536,27 @@ void TimotionDeskControllerComponent::publish_sensors_() {
     this->error_binary_sensor_->publish_state(err);
   }
 #endif
+
+#ifdef USE_NUMBER
+  if (this->sensitivity_number_ != nullptr && this->has_sync_info_ &&
+      (!this->sensitivity_number_published_ || this->last_published_sensitivity_number_ != this->sensitivity_)) {
+    this->sensitivity_number_published_ = true;
+    this->last_published_sensitivity_number_ = this->sensitivity_;
+    this->sensitivity_number_->publish_state(static_cast<float>(this->sensitivity_));
+  }
+#endif
 }
+
+#ifdef USE_NUMBER
+void TimotionSensitivityNumber::control(float value) {
+  if (this->parent_ == nullptr || std::isnan(value)) {
+    return;
+  }
+  const float clamped = std::max(0.0f, std::min(9.0f, value));
+  const uint8_t level = static_cast<uint8_t>(std::lround(clamped));
+  this->parent_->set_sensitivity(level);
+}
+#endif
 
 espbt::ESPBTUUID uuid128_from_string(const std::string &value) {
   esp_bt_uuid_t m_uuid{};
