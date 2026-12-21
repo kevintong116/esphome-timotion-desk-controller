@@ -104,11 +104,17 @@ binary_sensor:
 number:
   - platform: timotion_desk_controller
     timotion_desk_controller_id: desk_controller
+    target_height:
+      name: 'Desk Target Height'
     sensitivity:
       name: 'Desk Collision Sensitivity'
 
-# Optional: preset memory buttons calling component helpers directly
 button:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    reset:
+      name: 'Desk Reset'
+  # Optional: preset memory buttons calling component helpers directly
   - platform: template
     name: 'Desk Memory 1'
     icon: 'mdi:numeric-1-box'

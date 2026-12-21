@@ -18,7 +18,8 @@ Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com
   - `cover`: Open, Close, Stop, and Set Position (`0–100%`).
   - `sensor`: `height`, `min_height`, `max_height`, `battery`*, `sensitivity`*, `memory_1`–`memory_4`*.
   - `binary_sensor`: `connected`, `moving`, `handset_pressing`*, `reached_upper_limit`*, `reached_lower_limit`*, `error`*.
-  - `number`: `sensitivity`* (`0–9`, configurable T-Touch collision sensitivity).
+  - `number`: `target_height` (`cm`, Protocol 1 & 2), `sensitivity`* (`0–9`, configurable T-Touch collision sensitivity).
+  - `button`: `reset` (Diagnostic actuator reset, Protocol 1 & 2).
   - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`*, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..9)`*, `set_auto_movement(bool)`*, `do_reset()`.
   - \* Protocol 2 only (not exposed by Protocol 1 desks).
 
