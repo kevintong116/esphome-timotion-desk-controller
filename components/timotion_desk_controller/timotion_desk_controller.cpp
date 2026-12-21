@@ -43,6 +43,22 @@ static const char *const TAG = "timotion_desk_controller";
   return buf;
 }
 
+// Protocol 1 framing constants (from TiMOTION Smart Move P1ControlViewModel / protocol1.Util)
+static constexpr uint8_t P1_TX_HEADER0 = 0xD9;
+static constexpr uint8_t P1_TX_HEADER1 = 0xFF;
+static constexpr uint8_t P1_RX_HEADER = 0x99;
+static constexpr size_t P1_FRAME_LEN = 5;
+
+static constexpr uint8_t P1_STATUS_IDLE = 0x40;
+static constexpr uint8_t P1_STATUS_DOWN = 0x41;
+static constexpr uint8_t P1_STATUS_UP = 0x42;
+
+static constexpr uint8_t P1_CMD_STOP = 0x00;
+static constexpr uint8_t P1_CMD_UP = 0x01;
+static constexpr uint8_t P1_CMD_DOWN = 0x02;
+static constexpr uint8_t P1_CMD_RESET = 0x03;
+static constexpr uint8_t P1_CMD_MEMORY = 0x04;
+
 // Protocol 2 framing constants (from TiMOTION Smart Move Protocol 2 specification)
 static constexpr uint8_t P2_TX_HEADER = 0xDD;
 static constexpr uint8_t P2_RX_HEADER = 0x9D;
@@ -94,6 +110,8 @@ static constexpr uint8_t HANDSHAKE_MAX_ATTEMPTS = 40;  // 8000 ms timeout
 static constexpr uint32_t MOVE_START_TIMEOUT_MS = 2500;
 static constexpr uint32_t MOVE_IDLE_SETTLE_MS = 400;
 static constexpr uint32_t MOVE_MAX_DURATION_MS = 45000;
+static constexpr uint32_t RESET_START_TIMEOUT_MS = 10000;
+static constexpr uint32_t RESET_IDLE_SETTLE_MS = 3000;
 static constexpr uint8_t STOP_REPEAT_COUNT = 3;
 static constexpr uint8_t STOP_MAX_TICKS = 25;
 static constexpr uint8_t CONFIG_WRITE_COUNT = 5;
@@ -103,6 +121,34 @@ static constexpr uint8_t DEFAULT_TARGET_MEMORY_MASK = 0x04;
 
 // Handshake command (Config.TX_COMMAND_START)
 static constexpr uint8_t TX_CMD_START[8] = {0xDD, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+
+uint8_t TimotionDeskControllerComponent::compute_p1_checksum(const uint8_t *data, size_t len) {
+  if (data == nullptr || len < P1_FRAME_LEN) {
+    return 0;
+  }
+  return static_cast<uint8_t>((data[0] + data[1] + data[2] + data[3]) & 0x7F);
+}
+
+bool TimotionDeskControllerComponent::is_valid_p1_packet(const uint8_t *data, size_t len) {
+  if (data == nullptr || len != P1_FRAME_LEN || data[0] != P1_RX_HEADER) {
+    return false;
+  }
+  if (data[2] > 1) {
+    return false;
+  }
+  // Matches protocol1.Util.isCorrectData(): count bit anomalies in data[1] bits 7..2 (expect 0x40) and data[2] bit 0
+  const uint8_t status_diff = static_cast<uint8_t>((data[1] ^ P1_STATUS_IDLE) & 0xFC);
+  int anomalies = ((data[2] & 0x01) == 0) ? 1 : 0;
+  for (uint8_t bit = 2; bit < 8; bit++) {
+    if ((status_diff & (1u << bit)) != 0) {
+      anomalies++;
+    }
+  }
+  if (anomalies > 1) {
+    return false;
+  }
+  return data[4] == compute_p1_checksum(data, len);
+}
 
 uint8_t TimotionDeskControllerComponent::compute_checksum(const uint8_t *data, size_t len) {
   if (data == nullptr || len < 4) {
@@ -145,12 +191,29 @@ void TimotionDeskControllerComponent::setup() {
   ESP_LOGCONFIG(TAG, "Setting up Timotion Desk Controller...");
   this->current_operation = cover::COVER_OPERATION_IDLE;
   this->publish_connected_(false);
+#ifdef USE_NUMBER
+  if (this->target_height_number_ != nullptr) {
+    if (!this->target_height_custom_min_) {
+      this->target_height_number_->traits.set_min_value(this->default_min_height_mm_ / 10.0f);
+    }
+    if (!this->target_height_custom_max_) {
+      this->target_height_number_->traits.set_max_value(this->default_max_height_mm_ / 10.0f);
+    }
+  }
+#endif
 }
 
 void TimotionDeskControllerComponent::dump_config() {
   ESP_LOGCONFIG(TAG, "Timotion Desk Controller:");
   ESP_LOGCONFIG(TAG, "  MAC address        : %s", this->parent()->address_str());
   ESP_LOGCONFIG(TAG, "  Notifications      : %s", this->notify_disable_ ? "disabled" : "enabled");
+  [[maybe_unused]] const char *proto_str = "auto";
+  if (this->protocol_mode_ == ProtocolMode::PROTOCOL_1) {
+    proto_str = "p1";
+  } else if (this->protocol_mode_ == ProtocolMode::PROTOCOL_2) {
+    proto_str = "p2";
+  }
+  ESP_LOGCONFIG(TAG, "  Protocol mode      : %s", proto_str);
   ESP_LOGCONFIG(TAG, "  Default range      : %.1f - %.1f cm", this->default_min_height_mm_ / 10.0f,
                 this->default_max_height_mm_ / 10.0f);
   ESP_LOGCONFIG(TAG, "  Position tolerance : %.1f cm (%u mm)", this->tolerance_mm_ / 10.0f, this->tolerance_mm_);
@@ -173,6 +236,13 @@ void TimotionDeskControllerComponent::dump_config() {
   LOG_BINARY_SENSOR("  ", "Reached Lower Limit", this->reached_lower_limit_binary_sensor_);
   LOG_BINARY_SENSOR("  ", "Error", this->error_binary_sensor_);
   LOG_BINARY_SENSOR("  ", "Connected", this->connected_binary_sensor_);
+#endif
+#ifdef USE_NUMBER
+  LOG_NUMBER("  ", "Collision Sensitivity", this->sensitivity_number_);
+  LOG_NUMBER("  ", "Target Height", this->target_height_number_);
+#endif
+#ifdef USE_BUTTON
+  LOG_BUTTON("  ", "Reset", this->reset_button_);
 #endif
 }
 
@@ -203,9 +273,12 @@ void TimotionDeskControllerComponent::handle_disconnect_(int reason) {
   this->rx_received_settings_ = false;
   this->rx_received_status1_ = false;
   this->rx_received_status2_ = false;
+  this->protocol_version_ = (this->protocol_mode_ == ProtocolMode::PROTOCOL_1) ? 10 : 21;
   this->observed_min_mm_ = 0;
   this->observed_max_mm_ = 0;
   this->move_mode_ = MoveMode::IDLE;
+  this->p1_reset_flag_ = false;
+  this->reset_active_seen_ = false;
   this->motor_moving_up_ = false;
   this->motor_moving_down_ = false;
   this->handset_pressing_ = false;
@@ -344,14 +417,25 @@ void TimotionDeskControllerComponent::start_handshake_() {
   this->rx_received_settings_ = false;
   this->rx_received_status1_ = false;
   this->rx_received_status2_ = false;
+  this->protocol_version_ = (this->protocol_mode_ == ProtocolMode::PROTOCOL_1) ? 10 : 21;
 
-  ESP_LOGI(TAG, "Starting Protocol 2 handshake...");
+  ESP_LOGI(TAG, "Starting desk handshake...");
   this->read_value_(this->output_handle_);
-  this->write_value_(this->control_handle_, TX_CMD_START, sizeof(TX_CMD_START));
+  if (this->protocol_mode_ != ProtocolMode::PROTOCOL_1) {
+    this->write_value_(this->control_handle_, TX_CMD_START, sizeof(TX_CMD_START));
+  }
 
   this->set_interval("handshake", HANDSHAKE_INTERVAL_MS, [this]() {
     if (!this->is_ble_ready_()) {
       this->cancel_interval("handshake");
+      return;
+    }
+
+    if (this->protocol_version_ == 10 && this->rx_received_status1_) {
+      this->cancel_interval("handshake");
+      ESP_LOGI(TAG, "Handshake complete (Protocol v1.0, range %.1f-%.1f cm, height %.1f cm)",
+               this->get_effective_min_height_mm() / 10.0f, this->get_effective_max_height_mm() / 10.0f,
+               this->current_height_mm_ / 10.0f);
       return;
     }
 
@@ -377,7 +461,12 @@ void TimotionDeskControllerComponent::start_handshake_() {
 
     this->handshake_attempts_++;
 
-    // Keep sending TX_COMMAND_START until initial status arrives; then request any missing packets in 5-attempt bursts
+    if (this->protocol_mode_ == ProtocolMode::PROTOCOL_1) {
+      return;
+    }
+
+    // Keep sending TX_COMMAND_START until initial status arrives; then request any missing P2 packets in 5-attempt
+    // bursts
     if (!this->rx_received_status1_) {
       this->write_value_(this->control_handle_, TX_CMD_START, sizeof(TX_CMD_START));
     } else if (!this->rx_received_settings_ && !this->rx_received_status2_) {
@@ -473,8 +562,8 @@ uint16_t TimotionDeskControllerComponent::get_effective_max_height_mm() const {
 }
 
 void TimotionDeskControllerComponent::update_observed_bounds_() {
-  if (!this->has_height_ || this->current_height_mm_ == 0 ||
-      (!this->rx_received_settings_ && !this->rx_received_status2_)) {
+  const bool have_bounds = this->rx_received_settings_ || this->rx_received_status2_ || (this->protocol_version_ == 10);
+  if (!this->has_height_ || this->current_height_mm_ == 0 || !have_bounds) {
     return;
   }
   const uint16_t base_min = this->get_base_min_height_mm_();
@@ -529,12 +618,35 @@ uint16_t TimotionDeskControllerComponent::position_to_height_mm_(float position)
 }
 
 void TimotionDeskControllerComponent::handle_rx_packet_(const uint8_t *value, uint16_t value_len) {
-  if (value == nullptr || value_len < P2_RX_LEN_SETTINGS) {
+  if (value == nullptr || value_len < P1_FRAME_LEN) {
+    return;
+  }
+
+  if (value[0] == P1_RX_HEADER && value_len == P1_FRAME_LEN) {
+    if (this->protocol_mode_ == ProtocolMode::PROTOCOL_2) {
+      ESP_LOGV(TAG, "Ignoring Protocol 1 packet (protocol mode set to p2)");
+      return;
+    }
+    if (!is_valid_p1_packet(value, value_len)) {
+      ESP_LOGW(TAG, "Protocol 1 packet validation/checksum failed (got 0x%02X, expected 0x%02X)", value[value_len - 1],
+               compute_p1_checksum(value, value_len));
+      return;
+    }
+    this->parse_protocol1_status_(value);
+    return;
+  }
+
+  if (value_len < P2_RX_LEN_SETTINGS) {
     return;
   }
 
   if (value[0] != P2_RX_HEADER) {
-    ESP_LOGV(TAG, "Ignoring non-Protocol2 packet (header=0x%02X len=%u)", value[0], value_len);
+    ESP_LOGV(TAG, "Ignoring non-Protocol1/2 packet (header=0x%02X len=%u)", value[0], value_len);
+    return;
+  }
+
+  if (this->protocol_mode_ == ProtocolMode::PROTOCOL_1) {
+    ESP_LOGV(TAG, "Ignoring Protocol 2 packet (protocol mode set to p1)");
     return;
   }
 
@@ -563,6 +675,70 @@ void TimotionDeskControllerComponent::handle_rx_packet_(const uint8_t *value, ui
   } else {
     ESP_LOGV(TAG, "Ignoring unrecognized Protocol 2 frame (type=0x%02X len=%u)", pkt_type, value_len);
   }
+}
+
+void TimotionDeskControllerComponent::parse_protocol1_status_(const uint8_t *data) {
+  if (!this->rx_received_status1_ || this->protocol_version_ != 10) {
+    ESP_LOGI(TAG, "Protocol 1 detected (configured range %.1f-%.1f cm)", this->default_min_height_mm_ / 10.0f,
+             this->default_max_height_mm_ / 10.0f);
+  }
+  this->protocol_version_ = 10;
+  this->rx_received_status1_ = true;
+
+  const uint8_t status = data[1];
+  const bool p1_reset_bit = (status & P1_STATUS_IDLE) == 0;
+  this->p1_reset_flag_ = p1_reset_bit;
+  this->motor_moving_down_ = (status & 0x03) == 0x01;
+  this->motor_moving_up_ = (status & 0x03) == 0x02;
+
+  if (data[3] != 0xFF) {
+    const uint16_t height_mm = static_cast<uint16_t>(data[3]) * 10;
+    this->current_height_mm_ = height_mm;
+    this->has_height_ = true;
+    this->update_observed_bounds_();
+    this->position = this->height_mm_to_position_(height_mm);
+  }
+
+  if (this->move_mode_ != MoveMode::IDLE) {
+    if (this->is_motor_moving()) {
+      this->motor_started_moving_ = true;
+      this->last_motion_ms_ = millis();
+    }
+
+    if (this->move_mode_ == MoveMode::RESET) {
+      if (p1_reset_bit) {
+        this->reset_active_seen_ = true;
+      } else if (this->reset_active_seen_) {
+        ESP_LOGI(TAG, "P1 desk actuator reset completed");
+        this->stop_move_(false);
+      }
+    } else if (this->has_height_ && this->move_mode_ == MoveMode::TARGET_HEIGHT) {
+      const uint16_t target_cm_mm = static_cast<uint16_t>(std::lround(this->target_height_mm_ / 10.0f)) * 10;
+      const uint16_t tol = this->tolerance_mm_;
+      const bool opening_arrived = (this->current_operation == cover::COVER_OPERATION_OPENING) &&
+                                   (this->current_height_mm_ + tol >= target_cm_mm);
+      const bool closing_arrived = (this->current_operation == cover::COVER_OPERATION_CLOSING) &&
+                                   (this->current_height_mm_ <= target_cm_mm + tol);
+      if (opening_arrived || closing_arrived) {
+        ESP_LOGD(TAG, "P1 target %.1f cm reached (current %.1f cm)", target_cm_mm / 10.0f,
+                 this->current_height_mm_ / 10.0f);
+        this->stop_move_(false);
+      }
+    }
+  }
+
+  if (this->move_mode_ == MoveMode::IDLE) {
+    if (this->motor_moving_up_) {
+      this->current_operation = cover::COVER_OPERATION_OPENING;
+    } else if (this->motor_moving_down_) {
+      this->current_operation = cover::COVER_OPERATION_CLOSING;
+    } else {
+      this->current_operation = cover::COVER_OPERATION_IDLE;
+    }
+  }
+
+  this->publish_cover_if_changed_();
+  this->publish_sensors_();
 }
 
 void TimotionDeskControllerComponent::parse_sync_info_(uint8_t byte2, uint8_t byte3, uint8_t byte4, uint8_t battery) {
@@ -655,12 +831,14 @@ void TimotionDeskControllerComponent::parse_device_status1_(const uint8_t *data)
   this->position = this->height_mm_to_position_(height_mm);
 
   if (this->move_mode_ != MoveMode::IDLE) {
-    // Yield immediately if the user presses the physical handset
+    const uint8_t fault_mask = (this->move_mode_ == MoveMode::RESET)
+                                   ? static_cast<uint8_t>(ERR_MOTION_FAULT_MASK & ~ERR_BIT_IMBALANCE)
+                                   : ERR_MOTION_FAULT_MASK;
+    // Actively stop BLE movement if the user presses the physical handset
     if (this->handset_pressing_) {
-      ESP_LOGI(TAG, "Physical handset pressed; yielding BLE control");
-      this->cancel_interval("move_desk");
-      this->move_mode_ = MoveMode::IDLE;
-    } else if ((this->error_flags_ & ERR_MOTION_FAULT_MASK) != 0) {
+      ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+      this->stop_move_(true);
+    } else if ((this->error_flags_ & fault_mask) != 0) {
       ESP_LOGW(TAG, "Stopping movement due to desk fault (0x%02X)", this->error_flags_);
       this->stop_move_(true);
     } else {
@@ -690,6 +868,14 @@ void TimotionDeskControllerComponent::parse_device_status1_(const uint8_t *data)
           ESP_LOGD(TAG, "Target %.1f cm reached (current %.1f cm)", this->target_height_mm_ / 10.0f, height_mm / 10.0f);
           this->stop_move_(false);
         }
+      } else if (this->move_mode_ == MoveMode::RESET) {
+        const bool reset_bit = (this->error_flags_ & ERR_BIT_RESET) != 0;
+        if (reset_bit) {
+          this->reset_active_seen_ = true;
+        } else if (this->reset_active_seen_) {
+          ESP_LOGI(TAG, "Desk actuator reset completed (height %.1f cm)", height_mm / 10.0f);
+          this->stop_move_(false);
+        }
       }
     }
   }
@@ -717,6 +903,10 @@ void TimotionDeskControllerComponent::parse_device_status2_(const uint8_t *data)
   const uint16_t prev_upper = this->upper_limit_mm_;
 
   this->parse_sync_info_(data[2], data[3], data[4], data[5]);
+  if (this->move_mode_ != MoveMode::IDLE && this->handset_pressing_) {
+    ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+    this->stop_move_(true);
+  }
 
   this->lower_limit_mm_ = decode_u16(data[6], data[7], this->protocol_version_);
   this->upper_limit_mm_ = decode_u16(data[8], data[9], this->protocol_version_);
@@ -797,7 +987,17 @@ void TimotionDeskControllerComponent::send_tx_frame_(uint8_t byte2, uint8_t byte
   this->write_value_(this->control_handle_, frame, sizeof(frame));
 }
 
+void TimotionDeskControllerComponent::send_p1_frame_(uint8_t cmd, uint8_t height_cm) {
+  uint8_t frame[P1_FRAME_LEN] = {P1_TX_HEADER0, P1_TX_HEADER1, cmd, height_cm, 0x00};
+  frame[P1_FRAME_LEN - 1] = compute_p1_checksum(frame, P1_FRAME_LEN);
+  this->write_value_(this->control_handle_, frame, sizeof(frame));
+}
+
 void TimotionDeskControllerComponent::send_idle_stop_frame_() {
+  if (this->protocol_version_ == 10) {
+    this->send_p1_frame_(P1_CMD_STOP, 0x00);
+    return;
+  }
   this->send_tx_frame_(this->build_base_tx_byte2_(), 0x00, 0, this->sensitivity_ & RX_B4_SENSITIVITY_MASK);
 }
 
@@ -834,6 +1034,11 @@ void TimotionDeskControllerComponent::control(const cover::CoverCall &call) {
   if (call.get_stop()) {
     ESP_LOGD(TAG, "Cover control: STOP");
     this->stop_move_(true);
+    return;
+  }
+
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring cover control command: physical handset is being pressed");
     return;
   }
 
@@ -874,13 +1079,31 @@ void TimotionDeskControllerComponent::control(const cover::CoverCall &call) {
 }
 
 void TimotionDeskControllerComponent::move_to_height_cm(float height_cm) {
+  if (std::isnan(height_cm)) {
+    return;
+  }
   if (!this->is_ble_ready_()) {
     ESP_LOGW(TAG, "Ignoring move_to_height_cm: desk not connected");
+#ifdef USE_NUMBER
+    if (this->target_height_number_ != nullptr && this->target_height_published_) {
+      this->target_height_number_->publish_state(this->last_published_target_height_mm_ / 10.0f);
+    }
+#endif
+    return;
+  }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_height_cm: physical handset is being pressed");
+#ifdef USE_NUMBER
+    if (this->target_height_number_ != nullptr && this->target_height_published_) {
+      this->target_height_number_->publish_state(this->last_published_target_height_mm_ / 10.0f);
+    }
+#endif
     return;
   }
 
   const uint16_t min_mm = this->get_effective_min_height_mm();
   const uint16_t max_mm = this->get_effective_max_height_mm();
+  height_cm = std::max(0.0f, height_cm);
   uint16_t target_mm = static_cast<uint16_t>(std::lround(height_cm * 10.0f));
   if (max_mm > min_mm) {
     target_mm = std::max(min_mm, std::min(max_mm, target_mm));
@@ -892,6 +1115,13 @@ void TimotionDeskControllerComponent::move_to_height_cm(float height_cm) {
              this->current_height_mm_ / 10.0f);
     this->current_operation = cover::COVER_OPERATION_IDLE;
     this->publish_cover_if_changed_(true);
+#ifdef USE_NUMBER
+    if (this->target_height_number_ != nullptr) {
+      this->target_height_published_ = true;
+      this->last_published_target_height_mm_ = this->current_height_mm_;
+      this->target_height_number_->publish_state(this->current_height_mm_ / 10.0f);
+    }
+#endif
     return;
   }
 
@@ -913,8 +1143,16 @@ void TimotionDeskControllerComponent::move_to_memory(uint8_t slot) {
     ESP_LOGW(TAG, "Invalid memory slot %u (must be 1-4)", slot);
     return;
   }
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "move_to_memory is not supported on Protocol 1 desks");
+    return;
+  }
   if (!this->is_ble_ready_()) {
     ESP_LOGW(TAG, "Ignoring move_to_memory(%u): desk not connected", slot);
+    return;
+  }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_memory(%u): physical handset is being pressed", slot);
     return;
   }
 
@@ -944,6 +1182,10 @@ void TimotionDeskControllerComponent::move_to_upper_limit() {
     ESP_LOGW(TAG, "Ignoring move_to_upper_limit: desk not connected");
     return;
   }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_upper_limit: physical handset is being pressed");
+    return;
+  }
   if (this->reached_upper_limit_) {
     ESP_LOGD(TAG, "Desk already at upper limit");
     return;
@@ -958,6 +1200,10 @@ void TimotionDeskControllerComponent::move_to_lower_limit() {
     ESP_LOGW(TAG, "Ignoring move_to_lower_limit: desk not connected");
     return;
   }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_lower_limit: physical handset is being pressed");
+    return;
+  }
   if (this->reached_lower_limit_) {
     ESP_LOGD(TAG, "Desk already at lower limit");
     return;
@@ -970,27 +1216,71 @@ void TimotionDeskControllerComponent::move_to_lower_limit() {
 void TimotionDeskControllerComponent::stop() { this->stop_move_(true); }
 
 void TimotionDeskControllerComponent::set_sensitivity(uint8_t sensitivity) {
-  sensitivity &= RX_B4_SENSITIVITY_MASK;
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "set_sensitivity is not supported on Protocol 1 desks");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
+    return;
+  }
+  if (!this->is_ble_ready_() || !this->has_sync_info_ || !(this->rx_received_status1_ || this->rx_received_status2_)) {
+    ESP_LOGW(TAG, "Cannot set sensitivity: desk not connected or not synced");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
+    return;
+  }
+  if (this->move_mode_ != MoveMode::IDLE) {
+    ESP_LOGW(TAG, "Cannot set sensitivity while desk is moving");
+#ifdef USE_NUMBER
+    if (this->sensitivity_number_ != nullptr && this->sensitivity_number_published_) {
+      this->sensitivity_number_->publish_state(static_cast<float>(this->last_published_sensitivity_number_));
+    }
+#endif
+    return;
+  }
+  sensitivity = std::min<uint8_t>(sensitivity, 9);
   this->sensitivity_ = sensitivity;
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0, sensitivity);
+  this->publish_sensors_();
 }
 
 void TimotionDeskControllerComponent::set_auto_movement(bool enable) {
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "set_auto_movement is not supported on Protocol 1 desks");
+    return;
+  }
   this->is_auto_movement_ = enable;
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0, this->sensitivity_ & RX_B4_SENSITIVITY_MASK);
 }
 
 void TimotionDeskControllerComponent::request_device_settings() {
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "request_device_settings is not supported on Protocol 1 desks");
+    return;
+  }
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0,
                              static_cast<uint8_t>((this->sensitivity_ & RX_B4_SENSITIVITY_MASK) | TX_REQ_SETTINGS));
 }
 
 void TimotionDeskControllerComponent::request_device_status1() {
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "request_device_status1 is not supported on Protocol 1 desks");
+    return;
+  }
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0,
                              static_cast<uint8_t>((this->sensitivity_ & RX_B4_SENSITIVITY_MASK) | TX_REQ_STATUS1));
 }
 
 void TimotionDeskControllerComponent::request_device_status2() {
+  if (this->protocol_version_ == 10) {
+    ESP_LOGW(TAG, "request_device_status2 is not supported on Protocol 1 desks");
+    return;
+  }
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0,
                              static_cast<uint8_t>((this->sensitivity_ & RX_B4_SENSITIVITY_MASK) | TX_REQ_STATUS2));
 }
@@ -1000,11 +1290,15 @@ void TimotionDeskControllerComponent::do_reset() {
     ESP_LOGW(TAG, "Ignoring do_reset: desk not connected");
     return;
   }
-  this->cancel_interval("move_desk");
-  this->cancel_interval("stop_desk");
-  this->move_mode_ = MoveMode::IDLE;
-  this->send_tx_frame_(static_cast<uint8_t>(this->build_base_tx_byte2_() | TX_BIT_RESET), 0x00, 0,
-                       this->sensitivity_ & RX_B4_SENSITIVITY_MASK);
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring do_reset: physical handset is being pressed");
+    return;
+  }
+  this->reset_active_seen_ =
+      (this->protocol_version_ == 10) ? this->p1_reset_flag_ : ((this->error_flags_ & ERR_BIT_RESET) != 0);
+  this->current_operation = cover::COVER_OPERATION_CLOSING;
+  ESP_LOGI(TAG, "Starting desk actuator reset...");
+  this->start_move_loop_(MoveMode::RESET, 0x00, 0);
 }
 
 void TimotionDeskControllerComponent::start_move_loop_(MoveMode mode, uint8_t memory_mask, uint16_t target_mm) {
@@ -1019,6 +1313,7 @@ void TimotionDeskControllerComponent::start_move_loop_(MoveMode mode, uint8_t me
   this->motor_started_moving_ = false;
 
   this->publish_cover_if_changed_(true);
+  this->publish_sensors_();
 
   // Transmit first command immediately, then repeat every 100 ms (matching official app)
   this->send_active_move_command_();
@@ -1026,6 +1321,30 @@ void TimotionDeskControllerComponent::start_move_loop_(MoveMode mode, uint8_t me
 }
 
 void TimotionDeskControllerComponent::send_active_move_command_() {
+  if (this->protocol_version_ == 10) {
+    switch (this->move_mode_) {
+      case MoveMode::UP:
+      case MoveMode::UPPER_LIMIT:
+        this->send_p1_frame_(P1_CMD_UP, 0x00);
+        break;
+      case MoveMode::DOWN:
+      case MoveMode::LOWER_LIMIT:
+        this->send_p1_frame_(P1_CMD_DOWN, 0x00);
+        break;
+      case MoveMode::TARGET_HEIGHT: {
+        const uint8_t target_cm = static_cast<uint8_t>(std::lround(this->target_height_mm_ / 10.0f));
+        this->send_p1_frame_(P1_CMD_MEMORY, target_cm);
+        break;
+      }
+      case MoveMode::RESET:
+        this->send_p1_frame_(P1_CMD_RESET, 0x00);
+        break;
+      case MoveMode::IDLE:
+        break;
+    }
+    return;
+  }
+
   const uint8_t base_b2 = this->build_base_tx_byte2_();
   const uint8_t sens = this->sensitivity_ & RX_B4_SENSITIVITY_MASK;
 
@@ -1045,6 +1364,9 @@ void TimotionDeskControllerComponent::send_active_move_command_() {
     case MoveMode::TARGET_HEIGHT:
       this->send_tx_frame_(base_b2, this->active_memory_mask_, this->target_height_mm_, sens);
       break;
+    case MoveMode::RESET:
+      this->send_tx_frame_(static_cast<uint8_t>(base_b2 | TX_BIT_RESET), 0x00, 0, sens);
+      break;
     case MoveMode::IDLE:
       break;
   }
@@ -1056,20 +1378,38 @@ void TimotionDeskControllerComponent::on_move_tick_() {
     return;
   }
 
+  if (this->handset_pressing_) {
+    ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+    this->stop_move_(true);
+    return;
+  }
+
   const uint32_t now = millis();
   if (this->is_motor_moving()) {
     this->motor_started_moving_ = true;
     this->last_motion_ms_ = now;
   }
 
+  const uint32_t start_timeout_ms =
+      (this->move_mode_ == MoveMode::RESET) ? RESET_START_TIMEOUT_MS : MOVE_START_TIMEOUT_MS;
   // Guard against stalled / unresponsive motor
-  if (!this->motor_started_moving_ && (now - this->move_start_ms_) > MOVE_START_TIMEOUT_MS) {
-    ESP_LOGW(TAG, "Desk did not start moving within %" PRIu32 " ms; stopping", MOVE_START_TIMEOUT_MS);
+  if (!this->motor_started_moving_ && !(this->move_mode_ == MoveMode::RESET && this->reset_active_seen_) &&
+      (now - this->move_start_ms_) > start_timeout_ms) {
+    ESP_LOGW(TAG, "Desk did not start moving within %" PRIu32 " ms; stopping", start_timeout_ms);
     this->stop_move_(false);
     return;
   }
 
-  if (this->motor_started_moving_ && !this->is_motor_moving() && (now - this->last_motion_ms_) > MOVE_IDLE_SETTLE_MS) {
+  if (this->move_mode_ == MoveMode::RESET) {
+    if (!this->reset_active_seen_ && this->motor_started_moving_ && !this->is_motor_moving() &&
+        (now - this->last_motion_ms_) > RESET_IDLE_SETTLE_MS) {
+      ESP_LOGD(TAG, "Desk motor came to rest at %.1f cm during reset; finishing reset",
+               this->current_height_mm_ / 10.0f);
+      this->stop_move_(false);
+      return;
+    }
+  } else if (this->motor_started_moving_ && !this->is_motor_moving() &&
+             (now - this->last_motion_ms_) > MOVE_IDLE_SETTLE_MS) {
     ESP_LOGD(TAG, "Desk motor came to rest at %.1f cm; finishing move", this->current_height_mm_ / 10.0f);
     this->stop_move_(false);
     return;
@@ -1099,16 +1439,19 @@ void TimotionDeskControllerComponent::stop_move_(bool interrupt) {
   const uint16_t prev_target_mm = this->target_height_mm_;
 
   this->move_mode_ = MoveMode::IDLE;
+  this->reset_active_seen_ = false;
   this->active_memory_mask_ = 0;
   this->current_operation = cover::COVER_OPERATION_IDLE;
   this->publish_cover_if_changed_(true);
+  this->publish_sensors_();
 
   if (!this->is_ble_ready_()) {
     return;
   }
 
   // Protocol 2.1 auto-movement interrupt stop sequence (matches P2ControlViewModel.stopMotorAction)
-  const bool use_auto_stop = interrupt && this->is_auto_movement_ && this->is_motor_moving();
+  const bool use_auto_stop = prev_mode != MoveMode::RESET && this->protocol_version_ >= 20 && interrupt &&
+                             this->is_auto_movement_ && this->is_motor_moving();
   this->stop_prev_mode_ = prev_mode;
   this->stop_prev_memory_mask_ = prev_memory_mask;
   this->stop_prev_target_mm_ = prev_target_mm;
@@ -1222,8 +1565,10 @@ void TimotionDeskControllerComponent::publish_sensors_() {
     this->height_sensor_->publish_state(this->current_height_mm_ / 10.0f);
   }
 
+  const bool has_bounds = this->rx_received_settings_ || this->rx_received_status2_ ||
+                          (this->protocol_version_ == 10 && this->rx_received_status1_);
   const uint16_t eff_min_mm = this->get_effective_min_height_mm();
-  if (this->min_height_sensor_ != nullptr && (this->rx_received_settings_ || this->rx_received_status2_) &&
+  if (this->min_height_sensor_ != nullptr && has_bounds &&
       (!this->min_height_published_ || this->last_published_min_mm_ != eff_min_mm)) {
     this->min_height_published_ = true;
     this->last_published_min_mm_ = eff_min_mm;
@@ -1231,7 +1576,7 @@ void TimotionDeskControllerComponent::publish_sensors_() {
   }
 
   const uint16_t eff_max_mm = this->get_effective_max_height_mm();
-  if (this->max_height_sensor_ != nullptr && (this->rx_received_settings_ || this->rx_received_status2_) &&
+  if (this->max_height_sensor_ != nullptr && has_bounds &&
       (!this->max_height_published_ || this->last_published_max_mm_ != eff_max_mm)) {
     this->max_height_published_ = true;
     this->last_published_max_mm_ = eff_max_mm;
@@ -1301,7 +1646,77 @@ void TimotionDeskControllerComponent::publish_sensors_() {
     this->error_binary_sensor_->publish_state(err);
   }
 #endif
+
+#ifdef USE_NUMBER
+  if (this->sensitivity_number_ != nullptr && this->has_sync_info_ &&
+      (!this->sensitivity_number_published_ || this->last_published_sensitivity_number_ != this->sensitivity_)) {
+    this->sensitivity_number_published_ = true;
+    this->last_published_sensitivity_number_ = this->sensitivity_;
+    this->sensitivity_number_->publish_state(static_cast<float>(this->sensitivity_));
+  }
+
+  this->sync_target_height_traits_();
+  if (this->target_height_number_ != nullptr) {
+    bool have_display_height = false;
+    uint16_t display_mm = 0;
+    if (this->move_mode_ == MoveMode::TARGET_HEIGHT) {
+      have_display_height = true;
+      display_mm = (this->protocol_version_ == 10)
+                       ? static_cast<uint16_t>(std::lround(this->target_height_mm_ / 10.0f) * 10)
+                       : this->target_height_mm_;
+    } else if (this->has_height_) {
+      have_display_height = true;
+      display_mm = this->current_height_mm_;
+    }
+    if (have_display_height &&
+        (!this->target_height_published_ || this->last_published_target_height_mm_ != display_mm)) {
+      this->target_height_published_ = true;
+      this->last_published_target_height_mm_ = display_mm;
+      this->target_height_number_->publish_state(display_mm / 10.0f);
+    }
+  }
+#endif
 }
+
+#ifdef USE_NUMBER
+void TimotionDeskControllerComponent::sync_target_height_traits_() {
+  if (this->target_height_number_ == nullptr) {
+    return;
+  }
+  const float eff_min_cm = this->get_effective_min_height_mm() / 10.0f;
+  const float eff_max_cm = this->get_effective_max_height_mm() / 10.0f;
+  if (!this->target_height_custom_min_ && eff_min_cm < this->target_height_number_->traits.get_min_value()) {
+    this->target_height_number_->traits.set_min_value(eff_min_cm);
+  }
+  if (!this->target_height_custom_max_ && eff_max_cm > this->target_height_number_->traits.get_max_value()) {
+    this->target_height_number_->traits.set_max_value(eff_max_cm);
+  }
+}
+
+void TimotionSensitivityNumber::control(float value) {
+  if (this->parent_ == nullptr || std::isnan(value)) {
+    return;
+  }
+  const float clamped = std::max(0.0f, std::min(9.0f, value));
+  const uint8_t level = static_cast<uint8_t>(std::lround(clamped));
+  this->parent_->set_sensitivity(level);
+}
+
+void TimotionTargetHeightNumber::control(float value) {
+  if (this->parent_ == nullptr || std::isnan(value)) {
+    return;
+  }
+  this->parent_->move_to_height_cm(value);
+}
+#endif
+
+#ifdef USE_BUTTON
+void TimotionResetButton::press_action() {
+  if (this->parent_ != nullptr) {
+    this->parent_->do_reset();
+  }
+}
+#endif
 
 espbt::ESPBTUUID uuid128_from_string(const std::string &value) {
   esp_bt_uuid_t m_uuid{};

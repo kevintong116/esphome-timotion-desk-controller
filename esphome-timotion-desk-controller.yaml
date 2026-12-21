@@ -49,6 +49,7 @@ ble_client:
 timotion_desk_controller:
   id: desk_controller
   ble_client_id: timotion_desk
+  # protocol: auto  # auto (default), p1, or p2
   # Optional fallback bounds (cm) used before the desk reports its own settings/limits:
   # min_height: 66.0
   # max_height: 130.0
@@ -73,8 +74,6 @@ sensor:
       id: desk_height_max
     battery:
       name: 'Desk Battery'
-    sensitivity:
-      name: 'Desk Collision Sensitivity'
     memory_1:
       name: 'Desk Memory 1'
     memory_2:
@@ -102,8 +101,20 @@ binary_sensor:
     error:
       name: 'Desk Error'
 
-# Optional: preset memory buttons calling component helpers directly
+number:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    target_height:
+      name: 'Desk Target Height'
+    sensitivity:
+      name: 'Desk Collision Sensitivity'
+
 button:
+  - platform: timotion_desk_controller
+    timotion_desk_controller_id: desk_controller
+    reset:
+      name: 'Desk Reset'
+  # Optional: preset memory buttons calling component helpers directly
   - platform: template
     name: 'Desk Memory 1'
     icon: 'mdi:numeric-1-box'

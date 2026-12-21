@@ -19,6 +19,14 @@
 #include "esphome/components/binary_sensor/binary_sensor.h"
 #endif
 
+#ifdef USE_NUMBER
+#include "esphome/components/number/number.h"
+#endif
+
+#ifdef USE_BUTTON
+#include "esphome/components/button/button.h"
+#endif
+
 #ifdef USE_ESP32
 // https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/bluetooth/esp_gattc.html
 #include <esp_gattc_api.h>
@@ -31,6 +39,12 @@ namespace espbt = esphome::esp32_ble_tracker;
 using namespace ble_client;
 
 espbt::ESPBTUUID uuid128_from_string(const std::string &value);
+
+enum class ProtocolMode : uint8_t {
+  AUTO = 0,
+  PROTOCOL_1 = 1,
+  PROTOCOL_2 = 2,
+};
 
 class TimotionDeskControllerComponent : public Component, public cover::Cover, public BLEClientNode {
  public:
@@ -48,6 +62,12 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void control(const cover::CoverCall &call) override;
 
   // Configuration setters
+  void set_protocol_mode(ProtocolMode mode) {
+    this->protocol_mode_ = mode;
+    if (mode == ProtocolMode::PROTOCOL_1) {
+      this->protocol_version_ = 10;
+    }
+  }
   void set_default_min_height_cm(float min_height_cm) {
     this->default_min_height_mm_ = static_cast<uint16_t>(min_height_cm * 10.0f + 0.5f);
   }
@@ -108,7 +128,20 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void set_connected_binary_sensor(binary_sensor::BinarySensor *sens) { this->connected_binary_sensor_ = sens; }
 #endif
 
-  // Protocol 2 helpers (public/static for testing)
+#ifdef USE_NUMBER
+  void set_sensitivity_number(number::Number *num) { this->sensitivity_number_ = num; }
+  void set_target_height_number(number::Number *num) { this->target_height_number_ = num; }
+  void set_target_height_custom_min(bool custom) { this->target_height_custom_min_ = custom; }
+  void set_target_height_custom_max(bool custom) { this->target_height_custom_max_ = custom; }
+#endif
+
+#ifdef USE_BUTTON
+  void set_reset_button(button::Button *btn) { this->reset_button_ = btn; }
+#endif
+
+  // Protocol 1 & 2 helpers (public/static for testing)
+  static uint8_t compute_p1_checksum(const uint8_t *data, size_t len);
+  static bool is_valid_p1_packet(const uint8_t *data, size_t len);
   static uint8_t compute_checksum(const uint8_t *data, size_t len);
   static bool verify_checksum(const uint8_t *data, size_t len);
   static uint16_t decode_u16(uint8_t hi, uint8_t lo, uint8_t protocol_version);
@@ -122,6 +155,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
     TARGET_HEIGHT,
     UPPER_LIMIT,
     LOWER_LIMIT,
+    RESET,
   };
 
   // Nordic UART Service (NUS) UUIDs used by TiMOTION TWD1 BLE module
@@ -142,8 +176,9 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   bool has_sync_info_{false};
   bool has_height_{false};
 
-  // Protocol 2 device settings & limits (all heights in mm)
-  uint8_t protocol_version_{21};  // 20 = v2.0 (7-bit packed), 21 = v2.1 (16-bit big-endian)
+  // Protocol 1/2 device settings & limits (all heights in mm)
+  ProtocolMode protocol_mode_{ProtocolMode::AUTO};
+  uint8_t protocol_version_{21};  // 10 = v1.0, 20 = v2.0 (7-bit packed), 21 = v2.1 (16-bit big-endian)
   uint8_t motor_quantity_{0};
   uint8_t sensitivity_default_{0};
   bool support_limits_{false};
@@ -181,6 +216,8 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   uint32_t move_start_ms_{0};
   uint32_t last_motion_ms_{0};
   bool motor_started_moving_{false};
+  bool p1_reset_flag_{false};
+  bool reset_active_seen_{false};
   bool cover_state_published_{false};
   float last_published_position_{-1.0f};
   cover::CoverOperation last_published_operation_{cover::COVER_OPERATION_IDLE};
@@ -241,6 +278,23 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   bool last_published_connected_{false};
 #endif
 
+#ifdef USE_NUMBER
+  number::Number *sensitivity_number_{nullptr};
+  bool sensitivity_number_published_{false};
+  uint8_t last_published_sensitivity_number_{0};
+
+  number::Number *target_height_number_{nullptr};
+  bool target_height_published_{false};
+  uint16_t last_published_target_height_mm_{0};
+  bool target_height_custom_min_{false};
+  bool target_height_custom_max_{false};
+  void sync_target_height_traits_();
+#endif
+
+#ifdef USE_BUTTON
+  button::Button *reset_button_{nullptr};
+#endif
+
   // Internal BLE & protocol helpers
   bool is_ble_ready_() const;
   void write_value_(uint16_t handle, const uint8_t *data, uint16_t len);
@@ -250,6 +304,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void handle_disconnect_(int reason);
 
   void handle_rx_packet_(const uint8_t *value, uint16_t value_len);
+  void parse_protocol1_status_(const uint8_t *data);
   void parse_device_settings_(const uint8_t *data);
   void parse_device_status1_(const uint8_t *data);
   void parse_device_status2_(const uint8_t *data);
@@ -258,6 +313,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   uint8_t build_base_tx_byte2_() const;
   void build_tx_frame_(uint8_t *out, uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6) const;
   void send_tx_frame_(uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6);
+  void send_p1_frame_(uint8_t cmd, uint8_t height_cm);
   void send_idle_stop_frame_();
   void send_config_command_(uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6);
 
@@ -276,6 +332,37 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void publish_sensors_();
   void publish_connected_(bool connected);
 };
+
+#ifdef USE_NUMBER
+class TimotionSensitivityNumber : public number::Number {
+ public:
+  void set_parent(TimotionDeskControllerComponent *parent) { this->parent_ = parent; }
+
+ protected:
+  void control(float value) override;
+  TimotionDeskControllerComponent *parent_{nullptr};
+};
+
+class TimotionTargetHeightNumber : public number::Number {
+ public:
+  void set_parent(TimotionDeskControllerComponent *parent) { this->parent_ = parent; }
+
+ protected:
+  void control(float value) override;
+  TimotionDeskControllerComponent *parent_{nullptr};
+};
+#endif
+
+#ifdef USE_BUTTON
+class TimotionResetButton : public button::Button {
+ public:
+  void set_parent(TimotionDeskControllerComponent *parent) { this->parent_ = parent; }
+
+ protected:
+  void press_action() override;
+  TimotionDeskControllerComponent *parent_{nullptr};
+};
+#endif
 
 }  // namespace timotion_desk_controller
 }  // namespace esphome
