@@ -1,4 +1,4 @@
-Fork of [esphome-idasen-desk-controller](https://github.com/j5lien/esphome-idasen-desk-controller) for the [TiMOTION TWD1 Series](https://www.timotion.com/en/products/accessories/twd1-series) Bluetooth desk controller module (Protocol 2, v2.0 & v2.1).  
+Fork of [esphome-idasen-desk-controller](https://github.com/j5lien/esphome-idasen-desk-controller) for the [TiMOTION TWD1 Series](https://www.timotion.com/en/products/accessories/twd1-series) Bluetooth desk controller module (Protocol 1 & Protocol 2, v2.0 / v2.1).  
 Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com/store/apps/details?id=com.timotion.standuppls) mobile apps.
 
 <img src="./twd1.jpg" height="200" />
@@ -7,18 +7,19 @@ Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com
 
 ## Features
 
-- Full **TiMOTION Protocol 2 (v2.0 and v2.1)** support with automatic protocol version detection and 7-bit checksum verification on all RX/TX frames.
-- **State-safe BLE commands**: dynamically mirrors the desk's current limit flags, auto-movement setting, and T-Touch collision sensitivity instead of overwriting them with hardcoded bytes.
+- Full **TiMOTION Protocol 1** and **Protocol 2 (v2.0 and v2.1)** support with automatic protocol detection (configurable via `protocol: auto | p1 | p2`, default `auto`) and 7-bit checksum verification on all RX/TX frames.
+- **State-safe BLE commands**: on Protocol 2, dynamically mirrors the desk's current limit flags, auto-movement setting, and T-Touch collision sensitivity instead of overwriting them with hardcoded bytes.
 - **Reliable movement & stop state machine**:
   - `100 ms` command keep-alive loop matching the official app.
-  - Proper 3× stop sequence and Protocol 2.1 auto-movement interrupt (`bit 7`) handling.
-  - Automatic yield when the physical handset is pressed (`isHandsetPressing`) and immediate stop on collision / overheat / imbalance faults.
-  - Automatic detection of physical height bounds (`DEV_SETTINGS`) and configured upper/lower limits (`DEV_STATUS2`).
+  - Proper 3× stop sequence (Protocol 1 & Protocol 2) and Protocol 2.1 auto-movement interrupt (`bit 7`) handling.
+  - Automatic yield when the physical handset is pressed (`isHandsetPressing`) and immediate stop on collision / overheat / imbalance faults (Protocol 2).
+  - Automatic detection of physical height bounds (`DEV_SETTINGS`) and configured upper/lower limits (`DEV_STATUS2`) on Protocol 2, or configured `min_height` / `max_height` bounds on Protocol 1 (with observed-range expansion).
 - **Native ESPHome entities** (no manual BLE byte-parsing lambdas required):
   - `cover`: Open, Close, Stop, and Set Position (`0–100%`).
-  - `sensor`: `height`, `min_height`, `max_height`, `battery`, `sensitivity`, `memory_1`–`memory_4`.
-  - `binary_sensor`: `connected`, `moving`, `handset_pressing`, `reached_upper_limit`, `reached_lower_limit`, `error`.
-  - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..15)`, `set_auto_movement(bool)`, `do_reset()`.
+  - `sensor`: `height`, `min_height`, `max_height`, `battery`*, `sensitivity`*, `memory_1`–`memory_4`*.
+  - `binary_sensor`: `connected`, `moving`, `handset_pressing`*, `reached_upper_limit`*, `reached_lower_limit`*, `error`*.
+  - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`*, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..15)`*, `set_auto_movement(bool)`*, `do_reset()`.
+  - \* Protocol 2 only (not exposed by Protocol 1 desks).
 
 ## BLE Protocol 2 Specification
 
@@ -82,6 +83,25 @@ DEV_STATUS2 (type 0x02, 19 bytes):
   [6]     sensitivity (bits 0-3) | request flags (0x10=STATUS1, 0x20=STATUS2, 0x40=SETTINGS)
   [7]     checksum = sum(byte[2..6]) & 0x7F
   ```
+
+## BLE Protocol 1 Specification
+
+Protocol 1 uses the same Nordic UART Service UUIDs as Protocol 2, with fixed 5-byte frames and a **7-bit checksum**: `sum(byte[0..3]) & 0x7F`.
+
+- **RX Frame (Desk → App, 5 bytes)**: `[0x99, status, flags, height_cm, checksum]`
+  - `status`: `0x40` = idle, `0x41` = moving down, `0x42` = moving up.
+  - `flags`: validated to be `<= 1` (at most 1 bit anomaly across status/flags, matching `protocol1.Util.isCorrectData`).
+  - `height_cm`: whole centimeters (`0xFF` is ignored).
+- **TX Frames (App → Desk, 5 bytes, header `0xD9 0xFF`)**:
+  - Stop / idle: `D9 FF 00 00 58`
+  - Up: `D9 FF 01 00 59`
+  - Down: `D9 FF 02 00 5A`
+  - Reset: `D9 FF 03 00 5B`
+  - Move to height: `[0xD9, 0xFF, 0x04, target_cm, checksum]`
+
+Protocol 1 does **not** report physical/configured limits, memory presets, battery level, sensitivity, handset presses, auto-movement state, or error flags. Set `min_height` and `max_height` in your YAML configuration to match your desk (defaults: `66.0`–`130.0` cm).
+
+You can explicitly select the protocol with the optional `protocol` config key (`auto` by default, or `p1` / `p2`).
 
 ## Dependencies
 

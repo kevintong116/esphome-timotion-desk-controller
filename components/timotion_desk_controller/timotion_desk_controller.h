@@ -32,6 +32,12 @@ using namespace ble_client;
 
 espbt::ESPBTUUID uuid128_from_string(const std::string &value);
 
+enum class ProtocolMode : uint8_t {
+  AUTO = 0,
+  PROTOCOL_1 = 1,
+  PROTOCOL_2 = 2,
+};
+
 class TimotionDeskControllerComponent : public Component, public cover::Cover, public BLEClientNode {
  public:
   TimotionDeskControllerComponent() : Component() {}
@@ -48,6 +54,12 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void control(const cover::CoverCall &call) override;
 
   // Configuration setters
+  void set_protocol_mode(ProtocolMode mode) {
+    this->protocol_mode_ = mode;
+    if (mode == ProtocolMode::PROTOCOL_1) {
+      this->protocol_version_ = 10;
+    }
+  }
   void set_default_min_height_cm(float min_height_cm) {
     this->default_min_height_mm_ = static_cast<uint16_t>(min_height_cm * 10.0f + 0.5f);
   }
@@ -108,7 +120,9 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void set_connected_binary_sensor(binary_sensor::BinarySensor *sens) { this->connected_binary_sensor_ = sens; }
 #endif
 
-  // Protocol 2 helpers (public/static for testing)
+  // Protocol 1 & 2 helpers (public/static for testing)
+  static uint8_t compute_p1_checksum(const uint8_t *data, size_t len);
+  static bool is_valid_p1_packet(const uint8_t *data, size_t len);
   static uint8_t compute_checksum(const uint8_t *data, size_t len);
   static bool verify_checksum(const uint8_t *data, size_t len);
   static uint16_t decode_u16(uint8_t hi, uint8_t lo, uint8_t protocol_version);
@@ -142,8 +156,9 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   bool has_sync_info_{false};
   bool has_height_{false};
 
-  // Protocol 2 device settings & limits (all heights in mm)
-  uint8_t protocol_version_{21};  // 20 = v2.0 (7-bit packed), 21 = v2.1 (16-bit big-endian)
+  // Protocol 1/2 device settings & limits (all heights in mm)
+  ProtocolMode protocol_mode_{ProtocolMode::AUTO};
+  uint8_t protocol_version_{21};  // 10 = v1.0, 20 = v2.0 (7-bit packed), 21 = v2.1 (16-bit big-endian)
   uint8_t motor_quantity_{0};
   uint8_t sensitivity_default_{0};
   bool support_limits_{false};
@@ -250,6 +265,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   void handle_disconnect_(int reason);
 
   void handle_rx_packet_(const uint8_t *value, uint16_t value_len);
+  void parse_protocol1_status_(const uint8_t *data);
   void parse_device_settings_(const uint8_t *data);
   void parse_device_status1_(const uint8_t *data);
   void parse_device_status2_(const uint8_t *data);
@@ -258,6 +274,7 @@ class TimotionDeskControllerComponent : public Component, public cover::Cover, p
   uint8_t build_base_tx_byte2_() const;
   void build_tx_frame_(uint8_t *out, uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6) const;
   void send_tx_frame_(uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6);
+  void send_p1_frame_(uint8_t cmd, uint8_t height_cm);
   void send_idle_stop_frame_();
   void send_config_command_(uint8_t byte2, uint8_t byte3, uint16_t height_mm, uint8_t byte6);
 
