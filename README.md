@@ -139,6 +139,7 @@ type: custom:timotion-desk-card
 name: Standing Desk
 desk: cover.workstation_standing_desk
 height_sensor: sensor.workstation_desk_height
+height_number_entity: number.workstation_desk_target_height
 min_height_sensor: sensor.workstation_desk_height_minimum
 max_height_sensor: sensor.workstation_desk_height_maximum
 connection_sensor: binary_sensor.workstation_desk_connection
