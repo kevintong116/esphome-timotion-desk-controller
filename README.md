@@ -18,7 +18,7 @@ Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com
   - `cover`: Open, Close, Stop, and Set Position (`0–100%`).
   - `sensor`: `height`, `min_height`, `max_height`, `battery`*, `sensitivity`*, `memory_1`–`memory_4`*.
   - `binary_sensor`: `connected`, `moving`, `handset_pressing`*, `reached_upper_limit`*, `reached_lower_limit`*, `error`*.
-  - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`*, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..15)`*, `set_auto_movement(bool)`*, `do_reset()`.
+  - Lambda helpers: `move_to_height_cm(cm)`, `move_to_memory(1..4)`*, `move_to_upper_limit()`, `move_to_lower_limit()`, `stop()`, `set_sensitivity(0..9)`*, `set_auto_movement(bool)`*, `do_reset()`.
   - \* Protocol 2 only (not exposed by Protocol 1 desks).
 
 ## BLE Protocol 2 Specification
@@ -80,7 +80,7 @@ DEV_STATUS2 (type 0x02, 19 bytes):
             0x80 = auto-movement stop (v2.1)
   [3]     memory slot mask (0x01=M1, 0x02=M2, 0x04=M3, 0x08=M4)
   [4..5]  target height (mm)
-  [6]     sensitivity (bits 0-3) | request flags (0x10=STATUS1, 0x20=STATUS2, 0x40=SETTINGS)
+  [6]     sensitivity (0-9, bits 0-3) | request flags (0x10=STATUS1, 0x20=STATUS2, 0x40=SETTINGS)
   [7]     checksum = sum(byte[2..6]) & 0x7F
   ```
 

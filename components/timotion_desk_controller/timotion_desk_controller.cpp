@@ -1134,7 +1134,7 @@ void TimotionDeskControllerComponent::set_sensitivity(uint8_t sensitivity) {
     ESP_LOGW(TAG, "set_sensitivity is not supported on Protocol 1 desks");
     return;
   }
-  sensitivity &= RX_B4_SENSITIVITY_MASK;
+  sensitivity = std::min<uint8_t>(sensitivity, 9);
   this->sensitivity_ = sensitivity;
   this->send_config_command_(this->build_base_tx_byte2_(), 0x00, 0, sensitivity);
 }
