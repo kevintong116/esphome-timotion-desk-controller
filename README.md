@@ -12,7 +12,7 @@ Alternative to the TiMOTION Smart Move / [Stand Up Pls.](https://play.google.com
 - **Reliable movement & stop state machine**:
   - `100 ms` command keep-alive loop matching the official app.
   - Proper 3× stop sequence (Protocol 1 & Protocol 2) and Protocol 2.1 auto-movement interrupt (`bit 7`) handling.
-  - Automatic yield when the physical handset is pressed (`isHandsetPressing`) and immediate stop on collision / overheat / imbalance faults (Protocol 2).
+  - Automatic stop when the physical handset is pressed (`isHandsetPressing`) and immediate stop on collision / overheat / imbalance faults (Protocol 2).
   - Automatic detection of physical height bounds (`DEV_SETTINGS`) and configured upper/lower limits (`DEV_STATUS2`) on Protocol 2, or configured `min_height` / `max_height` bounds on Protocol 1 (with observed-range expansion).
 - **Native ESPHome entities** (no manual BLE byte-parsing lambdas required):
   - `cover`: Open, Close, Stop, and Set Position (`0–100%`).

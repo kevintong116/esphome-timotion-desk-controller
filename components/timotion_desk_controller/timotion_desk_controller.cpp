@@ -834,11 +834,10 @@ void TimotionDeskControllerComponent::parse_device_status1_(const uint8_t *data)
     const uint8_t fault_mask = (this->move_mode_ == MoveMode::RESET)
                                    ? static_cast<uint8_t>(ERR_MOTION_FAULT_MASK & ~ERR_BIT_IMBALANCE)
                                    : ERR_MOTION_FAULT_MASK;
-    // Yield immediately if the user presses the physical handset
+    // Actively stop BLE movement if the user presses the physical handset
     if (this->handset_pressing_) {
-      ESP_LOGI(TAG, "Physical handset pressed; yielding BLE control");
-      this->cancel_interval("move_desk");
-      this->move_mode_ = MoveMode::IDLE;
+      ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+      this->stop_move_(true);
     } else if ((this->error_flags_ & fault_mask) != 0) {
       ESP_LOGW(TAG, "Stopping movement due to desk fault (0x%02X)", this->error_flags_);
       this->stop_move_(true);
@@ -904,6 +903,10 @@ void TimotionDeskControllerComponent::parse_device_status2_(const uint8_t *data)
   const uint16_t prev_upper = this->upper_limit_mm_;
 
   this->parse_sync_info_(data[2], data[3], data[4], data[5]);
+  if (this->move_mode_ != MoveMode::IDLE && this->handset_pressing_) {
+    ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+    this->stop_move_(true);
+  }
 
   this->lower_limit_mm_ = decode_u16(data[6], data[7], this->protocol_version_);
   this->upper_limit_mm_ = decode_u16(data[8], data[9], this->protocol_version_);
@@ -1034,6 +1037,11 @@ void TimotionDeskControllerComponent::control(const cover::CoverCall &call) {
     return;
   }
 
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring cover control command: physical handset is being pressed");
+    return;
+  }
+
   auto pos_val = call.get_position();
   if (!pos_val.has_value()) {
     return;
@@ -1076,6 +1084,15 @@ void TimotionDeskControllerComponent::move_to_height_cm(float height_cm) {
   }
   if (!this->is_ble_ready_()) {
     ESP_LOGW(TAG, "Ignoring move_to_height_cm: desk not connected");
+#ifdef USE_NUMBER
+    if (this->target_height_number_ != nullptr && this->target_height_published_) {
+      this->target_height_number_->publish_state(this->last_published_target_height_mm_ / 10.0f);
+    }
+#endif
+    return;
+  }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_height_cm: physical handset is being pressed");
 #ifdef USE_NUMBER
     if (this->target_height_number_ != nullptr && this->target_height_published_) {
       this->target_height_number_->publish_state(this->last_published_target_height_mm_ / 10.0f);
@@ -1134,6 +1151,10 @@ void TimotionDeskControllerComponent::move_to_memory(uint8_t slot) {
     ESP_LOGW(TAG, "Ignoring move_to_memory(%u): desk not connected", slot);
     return;
   }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_memory(%u): physical handset is being pressed", slot);
+    return;
+  }
 
   const uint16_t target_mm = this->memory_mm_[slot - 1];
   if (target_mm == 0) {
@@ -1161,6 +1182,10 @@ void TimotionDeskControllerComponent::move_to_upper_limit() {
     ESP_LOGW(TAG, "Ignoring move_to_upper_limit: desk not connected");
     return;
   }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_upper_limit: physical handset is being pressed");
+    return;
+  }
   if (this->reached_upper_limit_) {
     ESP_LOGD(TAG, "Desk already at upper limit");
     return;
@@ -1173,6 +1198,10 @@ void TimotionDeskControllerComponent::move_to_upper_limit() {
 void TimotionDeskControllerComponent::move_to_lower_limit() {
   if (!this->is_ble_ready_()) {
     ESP_LOGW(TAG, "Ignoring move_to_lower_limit: desk not connected");
+    return;
+  }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring move_to_lower_limit: physical handset is being pressed");
     return;
   }
   if (this->reached_lower_limit_) {
@@ -1261,6 +1290,10 @@ void TimotionDeskControllerComponent::do_reset() {
     ESP_LOGW(TAG, "Ignoring do_reset: desk not connected");
     return;
   }
+  if (this->handset_pressing_) {
+    ESP_LOGW(TAG, "Ignoring do_reset: physical handset is being pressed");
+    return;
+  }
   this->reset_active_seen_ =
       (this->protocol_version_ == 10) ? this->p1_reset_flag_ : ((this->error_flags_ & ERR_BIT_RESET) != 0);
   this->current_operation = cover::COVER_OPERATION_CLOSING;
@@ -1342,6 +1375,12 @@ void TimotionDeskControllerComponent::send_active_move_command_() {
 void TimotionDeskControllerComponent::on_move_tick_() {
   if (!this->is_ble_ready_() || this->move_mode_ == MoveMode::IDLE) {
     this->cancel_interval("move_desk");
+    return;
+  }
+
+  if (this->handset_pressing_) {
+    ESP_LOGI(TAG, "Physical handset pressed; stopping active BLE movement");
+    this->stop_move_(true);
     return;
   }
 
