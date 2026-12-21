@@ -49,6 +49,7 @@ ble_client:
 timotion_desk_controller:
   id: desk_controller
   ble_client_id: timotion_desk
+  # protocol: auto  # auto (default), p1, or p2
   # Optional fallback bounds (cm) used before the desk reports its own settings/limits:
   # min_height: 66.0
   # max_height: 130.0
