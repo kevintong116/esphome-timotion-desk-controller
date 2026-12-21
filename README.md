@@ -106,6 +106,28 @@ external_components:
 
 See [esphome-timotion-desk-controller.yaml](./esphome-timotion-desk-controller.yaml) for a complete example including the cover, native sensors, binary sensors, and memory preset buttons.
 
+## Dashboard Card
+
+To control the desk from a Home Assistant dashboard, consider using [timotion-desk-card](https://github.com/kevintong116/timotion-desk-card) (installable via Home Assistant Marketplace / HACS as a custom Dashboard repository). It provides an animated height display, press-and-hold up/down controls, a stop button while moving, live min/max limits, and height presets.
+
+Example card configuration matching [esphome-timotion-desk-controller.yaml](./esphome-timotion-desk-controller.yaml) (replace `workstation_` if you change `friendly_name`):
+
+```yaml
+type: custom:timotion-desk-card
+name: Standing Desk
+desk: cover.workstation_standing_desk
+height_sensor: sensor.workstation_desk_height
+min_height_sensor: sensor.workstation_desk_height_minimum
+max_height_sensor: sensor.workstation_desk_height_maximum
+connection_sensor: binary_sensor.workstation_desk_connection
+moving_sensor: binary_sensor.workstation_desk_moving
+presets:
+  - label: Standing
+    target: 108.5
+  - label: Sitting
+    target: 76.2
+```
+
 ## TiMOTION Trademark Notice
 
 The TiMOTION name and logo are trademarks of TiMOTION Technology Co. Ltd. All Rights Reserved. Not part of the licensing for this project.
